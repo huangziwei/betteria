@@ -71,11 +71,7 @@ def get_page_count(pdf_path: Path | str) -> int:
 
 
 def _get_page_long_side_pts(pdf_path: Path | str) -> float | None:
-    """Return the long side of the (uniform) page in points, or ``None``.
-
-    Returns ``None`` if pdfinfo is unavailable, the size cannot be parsed,
-    or the PDF reports variable page sizes.
-    """
+    """Return the long side of the uniform page in points, or ``None``."""
     try:
         result = subprocess.run(
             ["pdfinfo", str(pdf_path)],
@@ -107,17 +103,7 @@ def _page_sort_key(path: Path) -> int:
 
 
 def _spread_reading_order(total_pages: int, lead: int = 1) -> list[int]:
-    """Map each output slot (0-based) to its source PDF page index (0-based).
-
-    Some right-to-left books (e.g. Japanese) are distributed as PDFs whose
-    page pairs are swapped, so that a left-to-right two-up viewer renders the
-    spreads correctly when read right-to-left.  Read as single pages the
-    printed folios then run 11, 10, 13, 12, 15, 14, ...  This undoes the
-    swap: ``lead`` leading single pages (typically a standalone cover) are
-    kept in place, every following adjacent pair is swapped, and a leftover
-    trailing page (e.g. a back cover) is kept in place.  ``lead=1`` matches
-    the common cover + spreads + back-cover layout.
-    """
+    """Map each output slot to its source page, swapping pairs after ``lead``."""
     lead = max(0, min(lead, total_pages))
     order = list(range(lead))
     i = lead
@@ -136,13 +122,7 @@ def _resolve_page_order(
     ppd: str,
     console: Console | None = None,
 ) -> list[int]:
-    """Return the output-slot -> source-page permutation for a book.
-
-    The resolved order is persisted to ``<book_dir>/page_order.json`` when it
-    is non-trivial, so an interrupted run resumed later reuses the same order
-    instead of silently mixing reading directions.  A previously saved order
-    always wins (and is validated against the current page count).
-    """
+    """Return the slot -> source-page permutation, held in ``page_order.json``."""
     order_path = book_dir / "page_order.json"
     if order_path.exists():
         try:
@@ -262,9 +242,7 @@ def _build_rasterizer_cmd(
 
 @contextlib.contextmanager
 def _progress(total: int, description: str, enabled: bool):
-    """
-    Wrap Rich progress so callers can advance regardless of whether it is shown.
-    """
+    """Yield a progress object whose ``advance`` runs whether or not ``enabled``."""
     if not enabled:
         # Null object for disabled progress
         class _NullProgress:
@@ -499,37 +477,28 @@ def _whiten_task(
 
 # ── Searchable-PDF text layer ────────────────────────────────────────
 #
-# The enhanced PDF is a stack of page images with no text.  To make it
-# searchable we slip an *invisible* text layer (PDF text-rendering mode 3)
-# over each image, carrying the proofread (corrected) words.  The proofread
-# files are reflowed and have no coordinates, so positions come from a fresh
-# Tesseract pass on the same image: align the raw OCR tokens to the proofread
-# tokens, then place each *corrected* token at the matching OCR box.  Latin
-# scripts align word-by-word; CJK has no word spaces, so it aligns character
-# by character — Tesseract's per-glyph boxes already make that 1:1, and each
-# glyph is positioned absolutely, so vertical text needs no layout engine.
+# _tesseract_tokens supplies boxes for a page image, _align_tokens carries the
+# proofread text onto them, and _render_text_layer draws them in PDF
+# text-rendering mode 3.
 
-# BCP-47 (metadata.json "language") → Tesseract language code.
+# _TESSERACT_LANG: BCP-47 (metadata.json "language") → Tesseract code.
 _TESSERACT_LANG = {
     "en": "eng", "fr": "fra", "de": "deu", "es": "spa", "it": "ita",
     "pt": "por", "nl": "nld", "la": "lat", "ru": "rus",
     "ja": "jpn", "zh": "chi_sim", "ko": "kor",
 }
 
-# Scripts written without spaces between words → align per character.
+# _CJK_LANGS: BCP-47 codes aligned character by character.
 _CJK_LANGS = frozenset({"ja", "zh", "ko"})
 
-# BCP-47 → a built-in reportlab CID font covering the script, so the invisible
-# layer extracts/searches correctly without shipping a TTF.
+# _CID_FONT: BCP-47 → a built-in reportlab CID font covering the script.
 _CID_FONT = {
     "ja": "HeiseiMin-W3",
     "zh": "STSong-Light",
     "ko": "HYSMyeongJo-Medium",
 }
 
-# Vertical (V) CMaps: setting one marks the text as vertical writing mode
-# (WMode 1), so even geometric extractors read columns top-to-bottom,
-# right-to-left.  Input must be UCS-2 (handled by ``_encode_for_font``).
+# _CID_VCMAP: vertical (V) CMaps marking WMode 1, over UCS-2 input.
 _CID_VCMAP = {
     "ja": "UniJIS-UCS2-V",
     "zh": "UniGB-UCS2-V",
@@ -555,11 +524,7 @@ def _tesseract_config(lang: str, vertical: bool) -> tuple[str, int, bool]:
 
 
 def _overlay_font(lang: str, vertical: bool) -> tuple[str, bool]:
-    """Register (once) a reportlab font for ``lang`` and return it.
-
-    Returns ``(font_name, needs_ucs2)``.  ``needs_ucs2`` is True for the
-    vertical CID fonts, whose CMaps consume UCS-2 rather than Python ``str``.
-    """
+    """Register a reportlab font for ``lang``; return ``(font_name, needs_ucs2)``."""
     from reportlab.pdfbase import pdfmetrics
 
     base = _base_lang(lang)
@@ -587,13 +552,7 @@ _MD_INLINE_RE = re.compile(r"[*_`#>]")
 
 
 def _markdown_to_plaintext(text: str) -> str:
-    """Strip Markdown, boundary markers, and sentinels from a proofread page.
-
-    Proofread files carry Markdown (headings, emphasis, blockquotes),
-    ``<!--JOIN-->``/``<!--PARA-->`` boundary markers, and the occasional
-    ``[BLANK PAGE]`` sentinel.  None of that belongs in a layer whose only
-    job is to make the printed words searchable and copyable.
-    """
+    """Strip Markdown, boundary markers, and sentinels from a proofread page."""
     text = _MD_COMMENT_RE.sub(" ", text)
     kept = [
         line for line in text.splitlines()
@@ -621,12 +580,7 @@ def _normalize_unit(unit: str, cjk: bool) -> str:
 def _tesseract_tokens(
     image_path: Path, lang: str, psm: int, vertical: bool, split_chars: bool
 ) -> list[dict]:
-    """Run Tesseract and return word/char boxes in image-pixel coordinates.
-
-    Each token is ``{"text", "x", "y", "w", "h"}``.  For CJK most tokens are
-    already single glyphs; any multi-glyph token is split into equal cells
-    along the reading axis so alignment stays 1:1 with proofread characters.
-    """
+    """Run Tesseract and return word/char boxes in image-pixel coordinates."""
     try:
         proc = subprocess.run(
             ["tesseract", str(image_path), "stdout",
@@ -697,12 +651,7 @@ def _distribute_units(
 def _align_tokens(
     ocr_tokens: list[dict], units: list[str], cjk: bool
 ) -> list[tuple[dict, str]]:
-    """Align OCR boxes to proofread units, carrying corrected text onto boxes.
-
-    OCR-only runs (running headers, page numbers, furigana, noise) are
-    dropped; proofread-only runs (text Tesseract missed) are anchored to the
-    neighbouring box so they stay searchable.
-    """
+    """Align OCR boxes to proofread units, carrying corrected text onto boxes."""
     import difflib
 
     ocr_norm = [_normalize_unit(t["text"], cjk) for t in ocr_tokens]
@@ -730,12 +679,7 @@ def _render_text_layer(
     placed: list[tuple[dict, str]],
     font_name: str, needs_ucs2: bool, vertical: bool,
 ) -> bytes:
-    """Render placed units as an invisible single-page overlay PDF.
-
-    Glyphs use text-rendering mode 3 (invisible but selectable/searchable).
-    Horizontal text is width-fitted to its box via horizontal scaling; vertical
-    text is placed glyph-by-glyph down each column using a vertical-CMap font.
-    """
+    """Render placed units as an invisible single-page overlay PDF."""
     import statistics
     from io import BytesIO
 
@@ -786,12 +730,7 @@ def _render_text_layer(
 def _group_columns(
     placed: list[tuple[dict, str]],
 ) -> list[tuple[list[dict], str]]:
-    """Group consecutive placed glyphs into columns (by Tesseract line id).
-
-    ``placed`` is already in reading order, so each column's glyphs are
-    contiguous.  Emitting one text run per column keeps geometric extractors
-    from interleaving adjacent columns of vertical text.
-    """
+    """Group consecutive placed glyphs into columns by Tesseract line id."""
     runs: list[tuple[list[dict], list[str]]] = []
     prev = object()
     for box, ch in placed:
@@ -838,13 +777,7 @@ def convert_images_to_pdf(
     jobs: int = 0,
     show_progress: bool = False,
 ) -> None:
-    """Combine images into a single PDF via img2pdf.
-
-    When ``page_texts`` is given (one entry per image, in order), an invisible
-    searchable text layer is built for each page by aligning the proofread
-    text to a fresh Tesseract pass on the image.  Without it, or if Tesseract
-    is unavailable, the result is the plain image-only PDF as before.
-    """
+    """Combine images into one PDF, ``page_texts`` adding an invisible layer."""
     paths: list[str] = [str(Path(path)) for path in image_paths]
     if not paths:
         raise ValueError("No image files supplied; cannot build PDF")
@@ -938,18 +871,7 @@ def cmd_enhance(
     ppd: str = "ltr",
     extract_text: bool = True,
 ) -> Path:
-    """Rasterize a PDF and save enhanced (whitened) PNGs to ``<stem>/artifacts/``.
-
-    Accepts either a PDF file or an existing book directory.  Pages that
-    already have an enhanced PNG in ``artifacts/`` are skipped, so the
-    command is safe to re-run after interruption.
-
-    When ``extract_text`` is set (the default), any embedded text the source
-    PDF carries is written to per-page ``.txt`` files too, exactly as
-    ``extract`` does — a scanned PDF with no text layer simply yields none.
-    Existing ``.txt`` files are never overwritten; replace poor embedded text
-    with a fresh OCR pass via ``betteria ocr --override``.
-    """
+    """Rasterize a PDF and save whitened PNGs to ``<stem>/artifacts/``."""
     if dpi <= 0:
         raise ValueError("DPI must be a positive integer")
     if not 0 <= threshold <= 255:
@@ -982,7 +904,7 @@ def cmd_enhance(
         original_copy = book_dir / f"{input_path.stem}.original.pdf"
 
         if not input_path.exists():
-            # On re-run the PDF has already been moved into the book dir
+            # original_copy holds the PDF moved into book_dir by an earlier run
             if original_copy.exists():
                 input_path = original_copy
             else:
@@ -996,7 +918,7 @@ def cmd_enhance(
     out_dir = book_dir / "artifacts"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Determine total page count and which pages still need enhancement
+    # enhanced_paths names one artifacts/ PNG per page of original_copy.
     total_pages = get_page_count(original_copy)
     width = len(str(total_pages))
     enhanced_paths = [
@@ -1007,11 +929,8 @@ def cmd_enhance(
     # ``ppd == "ltr"``; a spread de-interleave for ``ppd == "rtl"``).
     order = _resolve_page_order(book_dir, total_pages, ppd, console)
 
-    # Parity with `extract`: pull any text the source PDF already carries into
-    # per-page .txt files.  Runs independently of the PNG work (and before the
-    # "all enhanced" early return) and skips pages that already have a .txt, so
-    # OCR output or hand edits survive a re-run.  A scan with no text layer
-    # yields none; replace poor embedded text with `betteria ocr --override`.
+    # _extract_text_layer writes the source PDF's own text to per-page .txt,
+    # skipping any page that has one.  A scan with no text layer yields none.
     if extract_text:
         pages_with_text = _extract_text_layer(
             original_copy,
@@ -1053,8 +972,8 @@ def cmd_enhance(
         if not png_paths:
             raise RuntimeError("No PNG pages generated from input PDF")
 
-        # Pair rasterized pages with their enhanced output paths, keep only
-        # TODO.  ``order[i]`` selects which source page lands in slot ``i``.
+        # todo pairs source page ``order[i]`` with the enhanced path for
+        # slot ``i``, over the slots in pages_todo.
         todo: list[tuple[Path, Path]] = [
             (png_paths[order[i]], enhanced_paths[i]) for i in pages_todo
         ]
@@ -1113,15 +1032,7 @@ def cmd_enhance(
 def _extract_text_page(
     pdf_path: Path, page: int, txt_path: Path
 ) -> bool:
-    """Extract embedded text from a single PDF page via ``pdftotext``.
-
-    Returns ``True`` when the page carried embedded text and a ``.txt`` file
-    was written, ``False`` when it had none.  A page with no text layer (e.g.
-    a scanned/image-only PDF) yields only a form-feed from ``pdftotext``; in
-    that case no file is written, so the artifacts dir isn't littered with
-    empty ``.txt`` files and a later ``ocr`` run isn't blocked (``ocr`` skips
-    pages that already have a ``.txt``).
-    """
+    """Write page ``page``'s embedded text to ``txt_path``; return whether any."""
     try:
         result = subprocess.run(
             ["pdftotext", "-f", str(page), "-l", str(page), str(pdf_path), "-"],
@@ -1153,15 +1064,7 @@ def _extract_text_layer(
     show_progress: bool = True,
     skip_existing: bool = False,
 ) -> int:
-    """Write the source PDF's embedded text next to each page image.
-
-    ``page_paths[slot]`` is the image rendered from source PDF page
-    ``order[slot] + 1``; its text is written to the sibling ``.txt``.  Pages
-    with no embedded text produce no file (see :func:`_extract_text_page`).
-    With ``skip_existing`` a page that already has a ``.txt`` is left
-    untouched, so OCR output or hand edits survive a re-run.  Returns the
-    number of pages that carried embedded text.
-    """
+    """Write the source PDF's embedded text next to each page image."""
     pages_with_text = 0
     with _progress(len(page_paths), "Extracting text", show_progress) as (
         progress,
@@ -1187,13 +1090,7 @@ def cmd_extract(
     rasterizer: Rasterizer = "pdftocairo",
     ppd: str = "ltr",
 ) -> Path:
-    """Extract per-page PNGs and embedded text from a digital (non-scanned) PDF.
-
-    The rendered long side is capped at ``max_long_side`` pixels (default
-    1999) by lowering the effective DPI when needed.  The user-supplied
-    ``dpi`` is the upper bound, so smaller pages are never upscaled past
-    it.  Pass ``max_long_side=0`` to disable the cap.
-    """
+    """Extract per-page PNGs and embedded text from a digital (non-scanned) PDF."""
     if dpi <= 0:
         raise ValueError("DPI must be a positive integer")
     if max_long_side < 0:
@@ -1219,9 +1116,8 @@ def cmd_extract(
     out_dir = book_dir / "artifacts"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Cap the effective DPI so the rendered long side stays within
-    # max_long_side.  Falls back to the user dpi if pdfinfo can't report
-    # a uniform page size.
+    # effective_dpi keeps the rendered long side within max_long_side, and
+    # falls back to dpi when _get_page_long_side_pts returns None.
     effective_dpi = dpi
     if max_long_side > 0:
         page_long_pts = _get_page_long_side_pts(original_copy)
@@ -1242,10 +1138,8 @@ def cmd_extract(
     if not png_paths:
         raise RuntimeError("No PNG pages generated from input PDF")
 
-    # Map output slot -> source page (identity for ltr, spread de-interleave
-    # for rtl).  Poppler already zero-pads its output, so source and final
-    # names share one namespace; rename in two phases (source -> temp ->
-    # final) so a reordering can't clobber a not-yet-moved source.
+    # order maps output slot -> source page.  Poppler's names and the final
+    # names share one namespace; temp_paths separates the two renames.
     total_pages = len(png_paths)
     width = len(str(total_pages))
     order = _resolve_page_order(book_dir, total_pages, ppd)
@@ -1287,30 +1181,22 @@ def cmd_extract(
 
 _DEFAULT_OCR_MODEL_MLX = "mlx-community/PaddleOCR-VL-1.5-6bit"
 
-# Kept for backward compatibility with any external callers.
+# _DEFAULT_OCR_MODEL aliases _DEFAULT_OCR_MODEL_MLX for external callers.
 _DEFAULT_OCR_MODEL = _DEFAULT_OCR_MODEL_MLX
 
-# Module-level cache so the model is loaded once per process.
+# _ocr_model_cache holds one loaded model per model path.
 _ocr_model_cache: dict[str, object] = {}
 
 
 def _resolve_ocr_backend(backend: str) -> str:
-    """Resolve the ``auto`` OCR backend to a concrete engine for this machine.
-
-    ``mlx`` runs only on Apple Silicon; everywhere else (e.g. Intel Macs)
-    ``auto`` falls back to Tesseract so ``ocr`` still works out of the box.
-    """
+    """Resolve ``auto`` to ``mlx`` on Apple Silicon and ``tesseract`` elsewhere."""
     if backend != "auto":
         return backend
     return "mlx" if platform.machine() == "arm64" else "tesseract"
 
 
 def _read_book_language(book_dir: Path) -> str | None:
-    """Return the BCP-47 language from ``metadata.json`` if present, else None.
-
-    ``metadata.json`` is usually written later in the pipeline (proofread), so
-    at OCR time it often does not exist yet; callers then fall back to English.
-    """
+    """Return the BCP-47 language from ``metadata.json``, or ``None``."""
     meta_path = book_dir / "metadata.json"
     if not meta_path.exists():
         return None
@@ -1374,12 +1260,7 @@ def _ocr_page_mlx(image_path: Path, model_path: str) -> str:
 def _ocr_page_tesseract(
     image_path: Path, lang: str = "en", vertical: bool = False
 ) -> str:
-    """OCR a single page image via Tesseract (runs anywhere, incl. Intel Macs).
-
-    ``lang`` is a BCP-47 code (e.g. ``ja``); :func:`_tesseract_config` maps it
-    to a Tesseract language and page-segmentation mode, selecting the vertical
-    CJK model (``*_vert``, psm 5) when ``vertical`` is set.
-    """
+    """OCR a single page image via Tesseract."""
     tess_lang, psm, _ = _tesseract_config(lang, vertical)
     try:
         proc = subprocess.run(
@@ -1407,11 +1288,7 @@ def _ocr_page(
     lang: str = "en",
     vertical: bool = False,
 ) -> str:
-    """Dispatch a single-page OCR call to the chosen backend.
-
-    ``model`` is used only by the ``mlx`` backend; ``lang`` and ``vertical``
-    only by ``tesseract``.
-    """
+    """Dispatch a single-page OCR call to the backend named by ``backend``."""
     if backend == "mlx":
         return _ocr_page_mlx(image_path, model)
     if backend == "tesseract":
@@ -1445,12 +1322,7 @@ _CHAPTER_PATTERNS = [
 
 
 def _strip_headers_footers(page_texts: list[str]) -> list[str]:
-    """Remove repeated running headers and page-number footers.
-
-    Headers are detected by counting which first-lines appear on many
-    pages (>20%).  Footers are standalone numbers on the last non-blank
-    line.
-    """
+    """Remove repeated running headers and page-number footers."""
     if not page_texts:
         return page_texts
 
@@ -1491,11 +1363,7 @@ def _strip_headers_footers(page_texts: list[str]) -> list[str]:
 
 
 def _detect_chapters(page_texts: list[str]) -> dict:
-    """Detect chapter boundaries from OCR'd text using heuristics.
-
-    Headers and footers are stripped first so that running headers
-    (e.g. the book title) and page numbers do not cause false matches.
-    """
+    """Detect chapter boundaries from OCR'd text using heuristics."""
     stripped = _strip_headers_footers(page_texts)
     chapters: list[dict] = []
 
@@ -1531,23 +1399,7 @@ def cmd_ocr(
     override: bool = False,
     show_progress: bool = True,
 ) -> Path:
-    """OCR enhanced PNGs and save per-page text files.
-
-    Per-page OCR results are saved as ``.txt`` files next to each PNG
-    (e.g. ``page-001.txt``).  Pages that already have a ``.txt`` file are
-    skipped, so the command is safe to re-run after partial completion or
-    after manually editing individual page texts.  Pass ``override`` to re-OCR
-    every page and overwrite existing text — for instance to replace the
-    embedded text that ``enhance``/``extract`` pulled from the PDF with fresh
-    OCR when the embedded text is poor.
-
-    ``backend`` selects the inference engine: ``mlx`` uses ``mlx-vlm`` (Apple
-    Silicon only), ``tesseract`` shells out to Tesseract (runs anywhere,
-    including Intel Macs), and ``auto`` picks ``mlx`` on Apple Silicon and
-    ``tesseract`` elsewhere.  The Tesseract backend honours ``lang`` (a BCP-47
-    code, defaulting to the book's ``metadata.json`` language then English) and
-    ``vertical`` for vertical CJK text.
-    """
+    """OCR enhanced PNGs and save per-page text files."""
     input_path = Path(input_dir)
     if not input_path.is_dir():
         raise NotADirectoryError(f"Input must be a directory: {input_path}")
@@ -1582,8 +1434,7 @@ def cmd_ocr(
     if not png_paths:
         raise RuntimeError(f"No PNG files found in {artifacts_dir}")
 
-    # Determine which pages need OCR.  Normally skip pages that already have a
-    # .txt; with override, re-OCR every page and overwrite it.
+    # todo holds the pages lacking a .txt, or every page under override.
     todo: list[tuple[Path, Path]] = []  # (png, txt) pairs needing OCR
     for png_path in png_paths:
         txt_path = png_path.with_suffix(".txt")
@@ -1634,7 +1485,8 @@ def cmd_ocr(
 
 # ── Subcommand: merge ────────────────────────────────────────────────
 
-# Adapted from Standard Ebooks (standardebooks.org) core.css
+# _EPUB_CSS sets justified text on a 1.25 line with a 1.5em first-line
+# indent, centred titles, and scene breaks as space.
 _EPUB_CSS = """\
 @charset "utf-8";
 @namespace epub "http://www.idpf.org/2007/ops";
@@ -1642,13 +1494,36 @@ _EPUB_CSS = """\
 body{
 	hyphens: auto;
 	-epub-hyphens: auto;
-	font-variant-numeric: oldstyle-nums;
+	line-height: 1.25;
+	margin: 0;
+	orphans: 2;
 	text-wrap: pretty;
+	widows: 2;
 }
 
 p{
 	margin: 0;
-	text-indent: 1em;
+	text-align: justify;
+	text-indent: 1.5em;
+}
+
+/* A p opening a section or following a break takes no indent. */
+blockquote + p,
+figure + p,
+h1 + p,
+h2 + p,
+h3 + p,
+h4 + p,
+h5 + p,
+h6 + p,
+header + p,
+hgroup + p,
+hr + p,
+ol + p,
+ul + p,
+p:first-child,
+p:has(br){
+	text-indent: 0;
 }
 
 h1,
@@ -1659,47 +1534,132 @@ h5,
 h6{
 	break-after: avoid;
 	break-inside: avoid;
-	font-variant: small-caps;
+	font-weight: 500;
 	hyphens: none;
 	-epub-hyphens: none;
-	margin: 3em 0;
+	margin: 3.5em 0 0;
 	text-align: center;
-}
-
-h2 + p,
-h3 + p,
-h4 + p,
-h5 + p,
-h6 + p,
-hr + p,
-header + p,
-hgroup + p,
-p:first-child{
 	text-indent: 0;
 }
 
+h1{
+	font-size: 2em;
+}
+
+h2{
+	font-size: 1.85em;
+}
+
+/* h3 to h6 sit close to the text under them. */
+h3,
+h4,
+h5,
+h6{
+	font-size: 1.2em;
+	margin: 2em 0 .5em;
+}
+
+section > h1:first-child + p,
+section > h2:first-child + p,
+section > header:first-child + p,
+section > hgroup:first-child + p{
+	margin-top: 5.5em;
+}
+
+/* frontmatter and backmatter heads run smaller, with less space under. */
+section[epub|type~="frontmatter"] > h1:first-child,
+section[epub|type~="frontmatter"] > h2:first-child,
+section[epub|type~="backmatter"] > h1:first-child,
+section[epub|type~="backmatter"] > h2:first-child{
+	font-size: 1.65em;
+}
+
+section[epub|type~="frontmatter"] > h1:first-child + p,
+section[epub|type~="frontmatter"] > h2:first-child + p,
+section[epub|type~="backmatter"] > h1:first-child + p,
+section[epub|type~="backmatter"] > h2:first-child + p{
+	margin-top: 3.5em;
+}
+
+/* hr draws a band of space; the p after it takes no indent. */
 hr{
 	border: none;
-	border-top: 1px solid;
-	height: 0;
-	margin: 1.5em auto;
-	width: 25%;
+	height: 1.5em;
+	margin: 0;
+	visibility: hidden;
 }
 
 blockquote{
-	margin: 1em 2.5em;
+	margin: 1em 1.5em;
+}
+
+blockquote p{
+	text-indent: 0;
+}
+
+blockquote p + p{
+	margin-top: .75em;
 }
 
 blockquote cite{
 	display: block;
 	font-style: italic;
+	margin-top: .5em;
 	text-align: right;
+}
+
+blockquote[epub|type~="epigraph"],
+section[epub|type~="epigraph"] blockquote{
+	margin: 3em 2.4em 1em;
+}
+
+section[epub|type~="epigraph"] p{
+	text-align: left;
+	text-indent: 0;
+}
+
+section[epub|type~="dedication"] p{
+	margin: 6em 3em 0;
+	text-align: center;
+	text-indent: 0;
 }
 
 ol,
 ul{
-	margin-bottom: 1em;
-	margin-top: 1em;
+	margin: 1em 0;
+	padding-left: 2.4em;
+}
+
+li{
+	text-align: justify;
+	text-indent: 0;
+}
+
+figure{
+	margin: 1.5em 0;
+	text-align: center;
+	text-indent: 0;
+}
+
+figcaption{
+	font-size: .833em;
+	text-align: center;
+	text-indent: 0;
+}
+
+img{
+	max-width: 100%;
+}
+
+/* A p wrapping one img centres like a figure. */
+p:has(> img:only-child){
+	margin: 1.5em 0;
+	text-align: center;
+	text-indent: 0;
+}
+
+a{
+	text-decoration: underline;
 }
 
 abbr{
@@ -1707,24 +1667,56 @@ abbr{
 	white-space: nowrap;
 }
 
-b,
-strong{
-	font-variant: small-caps;
-	font-weight: normal;
+small{
+	font-size: 85%;
 }
 
-cite{
-	font-style: normal;
+sub,
+sup{
+	font-size: .65em;
+	line-height: 1;
 }
 
-i > i,
+sup{
+	vertical-align: super;
+	vertical-align: 35%;
+}
+
+sub{
+	vertical-align: sub;
+	vertical-align: -18%;
+}
+
+/* i inside i reverts to upright. */
 em > i,
-i > em{
+i > em,
+i > i{
 	font-style: normal;
 }
 
-p:has(br){
+code,
+pre{
+	font-family: monospace;
+	font-size: .9em;
+}
+
+pre{
+	text-align: left;
 	text-indent: 0;
+	white-space: pre-wrap;
+}
+
+/* Cover */
+section[epub|type~="cover"]{
+	margin: 0;
+	padding: 0;
+	text-align: center;
+}
+
+section[epub|type~="cover"] img{
+	height: 100%;
+	max-width: 100%;
+	object-fit: contain;
 }
 
 /* Title page */
@@ -1734,39 +1726,65 @@ section[epub|type~="titlepage"]{
 }
 
 section[epub|type~="titlepage"] h1{
-	font-size: 2em;
-	margin-top: 5em;
+	font-size: 1.85em;
+	margin-top: 6em;
 }
 
 section[epub|type~="titlepage"] p{
 	margin: .5em 0;
+	text-align: center;
 	text-indent: 0;
 }
 
 section[epub|type~="titlepage"] p.author{
-	font-variant: small-caps;
+	font-size: 1.15em;
 	margin-top: 2em;
 }
 
 /* Colophon */
 section[epub|type~="colophon"]{
 	break-before: always;
-	margin-top: 5em;
 	text-align: center;
 }
 
-section[epub|type~="colophon"] header{
+section[epub|type~="colophon"] h2{
+	font-size: 1.65em;
 	margin-bottom: 2em;
 }
 
 section[epub|type~="colophon"] p{
+	font-size: .833em;
 	margin: .5em 0;
+	text-align: center;
 	text-indent: 0;
+}
+
+/* amzn-kf8 and amzn-mobi take no percentage on vertical-align. */
+@media amzn-kf8{
+	sub{
+		vertical-align: sub;
+	}
+
+	sup{
+		vertical-align: super;
+	}
+}
+
+@media amzn-mobi{
+	sub{
+		font-size: .65em;
+		vertical-align: sub;
+	}
+
+	sup{
+		font-size: .65em;
+		vertical-align: super;
+	}
 }
 """
 
-# Additional CSS appended for vertical CJK layouts (e.g. Japanese novels).
-# Based on conventions from commercial Japanese EPUB files.
+# _EPUB_CSS_VERTICAL follows _EPUB_CSS with the block and inline axes
+# exchanged, leading at 1.75, and a 1em indent.
 _EPUB_CSS_VERTICAL = """\
 
 html{
@@ -1779,11 +1797,16 @@ html{
 
 body{
 	font-family: serif;
+	font-variant-numeric: normal;
 	hyphens: none;
 	-epub-hyphens: none;
-	font-variant-numeric: normal;
 	letter-spacing: 0;
+	line-height: 1.75;
 	word-spacing: 0;
+}
+
+p{
+	text-indent: 1em;
 }
 
 h1,
@@ -1792,17 +1815,86 @@ h3,
 h4,
 h5,
 h6{
-	font-variant: normal;
+	font-weight: bold;
+	margin: 0 3.5em 0 0;
 }
 
-b,
-strong{
-	font-variant: normal;
-	font-weight: bold;
+h3,
+h4,
+h5,
+h6{
+	margin: 0 2em 0 .5em;
+}
+
+section > h1:first-child + p,
+section > h2:first-child + p,
+section > header:first-child + p,
+section > hgroup:first-child + p{
+	margin-right: 5.5em;
+	margin-top: 0;
+}
+
+section[epub|type~="frontmatter"] > h1:first-child + p,
+section[epub|type~="frontmatter"] > h2:first-child + p,
+section[epub|type~="backmatter"] > h1:first-child + p,
+section[epub|type~="backmatter"] > h2:first-child + p{
+	margin-right: 3.5em;
+	margin-top: 0;
+}
+
+hr{
+	height: auto;
+	margin: 0;
+	width: 1.5em;
+}
+
+blockquote{
+	margin: 1.5em 1em;
+}
+
+blockquote p + p{
+	margin-right: .75em;
+	margin-top: 0;
+}
+
+blockquote cite{
+	margin-right: .5em;
+	margin-top: 0;
+}
+
+blockquote[epub|type~="epigraph"],
+section[epub|type~="epigraph"] blockquote{
+	margin: 2.4em 3em 2.4em 1em;
+}
+
+section[epub|type~="dedication"] p{
+	margin: 3em 6em 3em 0;
+}
+
+ol,
+ul{
+	margin: 0 1em;
+	padding-left: 0;
+	padding-top: 2.4em;
+}
+
+figure,
+p:has(> img:only-child){
+	margin: 0 1.5em;
+}
+
+section[epub|type~="titlepage"] h1{
+	margin: 0 6em 0 0;
 }
 
 section[epub|type~="titlepage"] p.author{
-	font-variant: normal;
+	margin-right: 2em;
+	margin-top: 0;
+}
+
+section[epub|type~="colophon"] h2{
+	margin-bottom: 0;
+	margin-left: 2em;
 }
 """
 
@@ -1818,13 +1910,15 @@ def _text_to_html(text: str) -> str:
 
 _FRONTMATTER_TITLES = frozenset({
     "foreword", "preface", "introduction", "prologue",
-    "author's note", "editor's note",
+    "author's note", "editor's note", "translator's note",
+    "epigraph", "dedication", "note on the text",
 })
 
 _BACKMATTER_TITLES = frozenset({
     "epilogue", "afterword", "acknowledgments", "acknowledgements",
     "appendix", "bibliography", "glossary", "index",
-    "about the author", "notes",
+    "about the author", "notes", "endnotes", "colophon",
+    "further reading", "works cited",
 })
 
 _EPUB_TYPE_MAP = {
@@ -1832,30 +1926,91 @@ _EPUB_TYPE_MAP = {
     "preface": "preface",
     "introduction": "introduction",
     "prologue": "prologue",
+    "epigraph": "epigraph",
+    "dedication": "dedication",
     "epilogue": "epilogue",
     "afterword": "afterword",
+    "conclusion": "conclusion",
     "acknowledgments": "acknowledgments",
     "acknowledgements": "acknowledgments",
     "appendix": "appendix",
+    "bibliography": "bibliography",
+    "glossary": "glossary",
+    "index": "index",
+    "notes": "endnotes",
+    "endnotes": "endnotes",
+    "colophon": "colophon",
 }
 
 
+_ARIA_ROLE_MAP = {
+    "acknowledgments": "doc-acknowledgments",
+    "afterword": "doc-afterword",
+    "appendix": "doc-appendix",
+    "bibliography": "doc-bibliography",
+    "chapter": "doc-chapter",
+    "colophon": "doc-colophon",
+    "conclusion": "doc-conclusion",
+    "dedication": "doc-dedication",
+    "endnotes": "doc-endnotes",
+    "epigraph": "doc-epigraph",
+    "epilogue": "doc-epilogue",
+    "foreword": "doc-foreword",
+    "glossary": "doc-glossary",
+    "index": "doc-index",
+    "introduction": "doc-introduction",
+    "preface": "doc-preface",
+    "prologue": "doc-prologue",
+}
+
+_COVER_IMAGE_TYPES = {
+    "GIF": ("gif", "image/gif"),
+    "JPEG": ("jpg", "image/jpeg"),
+    "PNG": ("png", "image/png"),
+    "WEBP": ("webp", "image/webp"),
+}
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _title_keys(ch_meta: dict) -> tuple[str, ...]:
+    """Return ``ch_meta``'s lowercased title and its part before ':' or a dash."""
+    title = (ch_meta.get("title") or "").lower().strip()
+    head = re.split(r"[:–—]", title, maxsplit=1)[0].strip()
+    return (title, head) if head and head != title else (title,)
+
+
 def _infer_section_type(ch_meta: dict) -> str:
-    """Return 'frontmatter', 'bodymatter', or 'backmatter'."""
-    if ch_meta.get("number") is not None:
-        return "bodymatter"
-    title_lower = (ch_meta.get("title") or "").lower().strip()
-    if title_lower in _FRONTMATTER_TITLES:
-        return "frontmatter"
-    if title_lower in _BACKMATTER_TITLES:
-        return "backmatter"
+    """Return 'frontmatter', 'bodymatter', or 'backmatter' for ``ch_meta``."""
+    for key in _title_keys(ch_meta):
+        if key in _FRONTMATTER_TITLES:
+            return "frontmatter"
+        if key in _BACKMATTER_TITLES:
+            return "backmatter"
     return "bodymatter"
 
 
 def _infer_epub_type(ch_meta: dict) -> str:
     """Return epub:type value for a chapter section."""
-    title_lower = (ch_meta.get("title") or "").lower().strip()
-    return _EPUB_TYPE_MAP.get(title_lower, "chapter")
+    for key in _title_keys(ch_meta):
+        if key in _EPUB_TYPE_MAP:
+            return _EPUB_TYPE_MAP[key]
+    return "chapter"
+
+
+def _clean_metadata_value(value: str) -> str:
+    """Strip control characters and collapse whitespace in a metadata string."""
+    return " ".join(_CONTROL_CHARS.sub("", value).split())
+
+
+def _sniff_cover_image(path: Path) -> tuple[str, str] | None:
+    """Return the (extension, media type) for the image format of ``path``."""
+    try:
+        with Image.open(path) as image:
+            fmt = image.format or ""
+    except (OSError, ValueError):
+        return None
+    return _COVER_IMAGE_TYPES.get(fmt.upper())
 
 
 def cmd_merge(
@@ -1868,12 +2023,7 @@ def cmd_merge(
     horizontal_text: bool = False,
     show_progress: bool = True,
 ) -> tuple[Path | None, Path | None]:
-    """Build EPUB from proofread chapters and/or enhanced PDF from PNGs.
-
-    Accepts the book directory.  EPUB is only generated if a ``chapters/``
-    subdirectory exists containing proofread chapter ``.txt`` files.  PDF is
-    generated from PNGs in the ``artifacts/`` subdirectory.
-    """
+    """Build an EPUB from ``chapters/`` and a PDF from ``artifacts/``."""
     input_path = Path(input_dir)
     if not input_path.is_dir():
         raise NotADirectoryError(f"Input must be a directory: {input_path}")
@@ -1922,7 +2072,9 @@ def cmd_merge(
                     for line in result.stdout.splitlines():
                         if ":" in line:
                             key, _, val = line.partition(":")
-                            source_meta[key.strip()] = val.strip()
+                            cleaned = _clean_metadata_value(val)
+                            if cleaned:
+                                source_meta[key.strip()] = cleaned
                 except (subprocess.CalledProcessError, FileNotFoundError):
                     pass
 
@@ -1931,7 +2083,7 @@ def cmd_merge(
             book.set_title(book_title)
             book.set_language(book_lang)
             if book_author:
-                book.add_author(book_author)
+                book.add_author(book_author, role="aut")
 
             # Optional metadata from metadata.json
             for field in ("description", "date"):
@@ -1954,20 +2106,28 @@ def cmd_merge(
                 ]
             for subj in subjects:
                 book.add_metadata("DC", "subject", subj)
-            # dc:source — record the source PDF
+            # dc:source names the source PDF, falling back to book_title.
             if source_meta:
-                source_desc = source_meta.get("Title", book_title)
-                book.add_metadata("DC", "source", source_desc)
+                source_desc = source_meta.get("Title") or book_title
+                if source_desc:
+                    book.add_metadata("DC", "source", source_desc)
 
-            # Cover image
+            # cover_media_type comes from _sniff_cover_image, not the suffix.
             cover_path = None
-            for ext in ("png", "jpg", "jpeg"):
-                candidate = book_dir / f"cover.{ext}"
-                if candidate.exists():
+            cover_kind = None
+            for candidate in sorted(book_dir.glob("cover.*")):
+                cover_kind = _sniff_cover_image(candidate)
+                if cover_kind:
                     cover_path = candidate
                     break
-            if cover_path:
-                book.set_cover(f"cover{cover_path.suffix}", cover_path.read_bytes())
+            cover_name = None
+            if cover_path and cover_kind:
+                cover_ext, cover_media_type = cover_kind
+                cover_name = f"cover.{cover_ext}"
+                book.set_cover(
+                    cover_name, cover_path.read_bytes(), create_page=False,
+                )
+                book.get_item_with_id("cover-img").media_type = cover_media_type
 
             # Vertical layout for CJK languages
             is_vertical = book_lang == "ja"
@@ -1987,15 +2147,36 @@ def cmd_merge(
             )
             book.add_item(style)
 
-            # ── Title page ──
             esc = html_mod.escape
+
+            # ── Cover page ──
+            cover_page = None
+            if cover_name:
+                cover_alt = f"Cover: {book_title}"
+                if book_author:
+                    cover_alt = f"{cover_alt} by {book_author}"
+                cover_page = epub.EpubHtml(
+                    title="Cover",
+                    file_name="cover.xhtml",
+                    lang=book_lang,
+                )
+                cover_page.content = "\n".join([
+                    '<section id="cover" epub:type="cover">',
+                    f'\t<img src="{cover_name}" alt="{esc(cover_alt)}"'
+                    ' role="doc-cover"/>',
+                    "</section>",
+                ])
+                cover_page.add_item(style)
+                book.add_item(cover_page)
+
+            # ── Title page ──
             titlepage = epub.EpubHtml(
                 title="Title Page",
                 file_name="titlepage.xhtml",
                 lang=book_lang,
             )
             tp_lines = [
-                '<section id="titlepage" epub:type="titlepage">',
+                '<section id="titlepage" epub:type="frontmatter titlepage">',
                 f"\t<h1>{esc(book_title)}</h1>",
             ]
             if book_author:
@@ -2072,8 +2253,11 @@ def cmd_merge(
                 else:
                     section_id = f"chapter-{i}"
 
+                role = _ARIA_ROLE_MAP.get(epub_type)
+                role_attr = f' role="{role}"' if role else ""
                 content = (
-                    f'<section id="{section_id}" epub:type="{epub_type}">\n'
+                    f'<section id="{section_id}"'
+                    f' epub:type="{section_type} {epub_type}"{role_attr}>\n'
                     f"{body_html}\n"
                     f"</section>"
                 )
@@ -2122,7 +2306,8 @@ def cmd_merge(
                 lang=book_lang,
             )
             col_lines = [
-                '<section id="colophon" epub:type="colophon">',
+                '<section id="colophon" epub:type="backmatter colophon"'
+                ' role="doc-colophon">',
                 "\t<header>",
                 '\t\t<h2 epub:type="title">Colophon</h2>',
                 "\t</header>",
@@ -2157,14 +2342,81 @@ def cmd_merge(
             colophon.add_item(style)
             book.add_item(colophon)
 
+            # ── Accessibility metadata ──
+            has_images = bool(_added_images)
+            book.add_metadata(
+                None, "meta", "textual", {"property": "schema:accessMode"},
+            )
+            if has_images or cover_name:
+                book.add_metadata(
+                    None, "meta", "visual", {"property": "schema:accessMode"},
+                )
+            book.add_metadata(
+                None, "meta",
+                "textual,visual" if has_images else "textual",
+                {"property": "schema:accessModeSufficient"},
+            )
+            for feature in (
+                "readingOrder", "structuralNavigation", "tableOfContents",
+            ):
+                book.add_metadata(
+                    None, "meta", feature,
+                    {"property": "schema:accessibilityFeature"},
+                )
+            book.add_metadata(
+                None, "meta", "none",
+                {"property": "schema:accessibilityHazard"},
+            )
+            book.add_metadata(
+                None, "meta",
+                "Reflowable text with a navigable table of contents,"
+                " transcribed from a scanned edition.",
+                {"property": "schema:accessibilitySummary"},
+            )
+
             # ── TOC, spine, and navigation ──
             toc_chapters = [ec for ec, _ in epub_chapters]
             book.toc = [titlepage] + toc_chapters + [colophon]
             book.add_item(epub.EpubNcx())
             book.add_item(epub.EpubNav())
-            book.spine = ["nav", titlepage] + toc_chapters + [colophon]
 
-            epub.write_epub(str(epub_path), book)
+            spine: list = [titlepage, "nav"] + toc_chapters + [colophon]
+            landmarks = []
+            if cover_page is not None:
+                spine.insert(0, cover_page)
+                landmarks.append({
+                    "type": "cover",
+                    "href": cover_page.file_name,
+                    "title": "Cover",
+                })
+            landmarks.append({
+                "type": "titlepage",
+                "href": titlepage.file_name,
+                "title": "Title Page",
+            })
+            landmarks.append({
+                "type": "toc",
+                "href": "nav.xhtml",
+                "title": "Table of Contents",
+            })
+            first_body = next(
+                (ec for ec, st in epub_chapters if st == "bodymatter"), None
+            )
+            if first_body is not None:
+                landmarks.append({
+                    "type": "bodymatter",
+                    "href": first_body.file_name,
+                    "title": "Start of Content",
+                })
+            book.spine = spine
+            book.guide = landmarks
+
+            # epub2_guide off: landmarks carries the same links.  epub3_pages
+            # off: ebooklib counts each epub:type'd section as a page break.
+            epub.write_epub(
+                str(epub_path), book,
+                {"epub2_guide": False, "epub3_pages": False},
+            )
             epub_out = epub_path
         else:
             console.print(

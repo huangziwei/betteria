@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sys
 import threading
 from pathlib import Path
@@ -246,7 +247,7 @@ def test_cmd_enhance_skips_existing_pages(monkeypatch, tmp_path):
     artifacts = book_dir / "artifacts"
     artifacts.mkdir()
 
-    # Pre-create page 1 so it should be skipped
+    # Page 1 exists; cmd_enhance skips it.
     (artifacts / "page-1.png").write_bytes(b"PNG-existing")
 
     whiten_calls: list[tuple[Path, Path]] = []
@@ -277,7 +278,7 @@ def test_cmd_enhance_skips_existing_pages(monkeypatch, tmp_path):
     # Only page 2 should have been enhanced (page 1 was skipped)
     assert len(whiten_calls) == 1
     assert whiten_calls[0][1] == artifacts / "page-2.png"
-    # Page 1 should still have its original content
+    # Page 1 keeps its original content.
     assert (artifacts / "page-1.png").read_bytes() == b"PNG-existing"
 
 
@@ -568,7 +569,7 @@ def test_cmd_extract_image_only_pdf_writes_no_txt(monkeypatch, tmp_path):
 
 
 def test_cmd_extract_caps_long_side(monkeypatch, tmp_path):
-    """Effective DPI is reduced so the rendered long side stays <= max_long_side."""
+    """effective_dpi drops to keep the rendered long side <= max_long_side."""
     input_pdf = tmp_path / "doc.pdf"
     input_pdf.write_bytes(b"%PDF")
 
@@ -597,7 +598,7 @@ def test_cmd_extract_caps_long_side(monkeypatch, tmp_path):
 
 
 def test_cmd_extract_keeps_user_dpi_for_small_pages(monkeypatch, tmp_path):
-    """When page rendered at user DPI is already under the cap, no downscale."""
+    """A page under max_long_side at the user dpi keeps that dpi."""
     input_pdf = tmp_path / "doc.pdf"
     input_pdf.write_bytes(b"%PDF")
 
@@ -708,7 +709,7 @@ def test_get_page_long_side_pts_returns_none_on_variable(monkeypatch, tmp_path):
 
 
 def test_cmd_extract_rerun(monkeypatch, tmp_path):
-    """Re-running extract when the PDF has already been moved should work."""
+    """cmd_extract runs a second time with the PDF in the book dir."""
     input_pdf = tmp_path / "doc.pdf"
     input_pdf.write_bytes(b"%PDF")
 
@@ -728,7 +729,7 @@ def test_cmd_extract_rerun(monkeypatch, tmp_path):
     cli.cmd_extract(input_pdf=input_pdf, show_progress=False, jobs=1)
     assert not input_pdf.exists()  # moved to book_dir
 
-    # Second run (PDF already moved)
+    # Second run, with the PDF in the book dir.
     book_dir = cli.cmd_extract(input_pdf=input_pdf, show_progress=False, jobs=1)
     assert book_dir == tmp_path / "doc"
 
@@ -1071,7 +1072,7 @@ def test_cmd_merge_title_override(monkeypatch, tmp_path):
     book_dir = tmp_path / "book"
     book_dir.mkdir()
 
-    # Create chapters dir so EPUB gets generated
+    # chapters/ triggers EPUB generation.
     chapters_dir = book_dir / "chapters"
     chapters_dir.mkdir()
     (chapters_dir / "01-ch.txt").write_text("Text.", encoding="utf-8")
@@ -1546,7 +1547,7 @@ def test_cmd_enhance_text_pass_preserves_existing_txt(monkeypatch, tmp_path):
     artifacts = book_dir / "artifacts"
     artifacts.mkdir(parents=True)
     (book_dir / "doc.original.pdf").write_bytes(b"%PDF")
-    # Both pages already enhanced; page 1 also has hand-edited text.
+    # Both pages enhanced; page 1 carries hand-edited text.
     (artifacts / "page-1.png").write_bytes(b"PNG")
     (artifacts / "page-1.txt").write_text("hand edited", encoding="utf-8")
     (artifacts / "page-2.png").write_bytes(b"PNG")
@@ -1569,7 +1570,7 @@ def test_cmd_enhance_text_pass_preserves_existing_txt(monkeypatch, tmp_path):
 
 
 def test_cmd_ocr_override_reocrs_existing(monkeypatch, tmp_path):
-    """--override re-OCRs pages that already have text, overwriting it."""
+    """--override re-OCRs every page and overwrites its text."""
     book_dir = tmp_path / "book"
     artifacts = book_dir / "artifacts"
     artifacts.mkdir(parents=True)
@@ -1747,3 +1748,139 @@ def test_main_enhance_extract_text_default(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["betteria", "enhance", "book.pdf"])
     cli.main()
     assert captured["extract_text"] is True
+
+
+def _minimal_book(tmp_path, **extra_meta):
+    """Write a one-chapter book directory and return its path."""
+    book_dir = tmp_path / "book"
+    chapters_dir = book_dir / "chapters"
+    chapters_dir.mkdir(parents=True)
+    (chapters_dir / "01-one.md").write_text("# One\n\nBody.", encoding="utf-8")
+    metadata_obj = {
+        "title": "Test Book",
+        "author": "Test Author",
+        "chapters": [{"number": 1, "title": "One", "file": "01-one.md"}],
+    }
+    metadata_obj.update(extra_meta)
+    (book_dir / "metadata.json").write_text(
+        json.dumps(metadata_obj), encoding="utf-8"
+    )
+    return book_dir
+
+
+def _opf(epub_path):
+    import zipfile
+
+    with zipfile.ZipFile(epub_path) as z:
+        name = next(n for n in z.namelist() if n.endswith(".opf"))
+        return z.read(name).decode("utf-8")
+
+
+def _nav(epub_path):
+    import zipfile
+
+    with zipfile.ZipFile(epub_path) as z:
+        return z.read("EPUB/nav.xhtml").decode("utf-8")
+
+
+def test_clean_metadata_value_strips_control_characters():
+    """_clean_metadata_value drops NUL bytes and collapses whitespace."""
+    assert cli._clean_metadata_value("\x00o\x00u\x00t\x00p\x00u\x00t\x00") == "output"
+    assert cli._clean_metadata_value("  spaced   out \x07") == "spaced out"
+    assert cli._clean_metadata_value("\x00\x00") == ""
+
+
+def test_cmd_merge_never_writes_an_empty_dc_source(monkeypatch, tmp_path):
+    """dc:source falls back to the title when the PDF names nothing usable."""
+    book_dir = _minimal_book(tmp_path)
+    (book_dir / "book.original.pdf").write_bytes(b"%PDF")
+
+    def fake_run(cmd, capture_output, text, check):
+        return CompletedProcess(cmd, 0, stdout="Title:  \x00\x00\nPages: 3\n", stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+
+    epub_out, _ = cli.cmd_merge(
+        input_dir=book_dir, epub_only=True, show_progress=False,
+    )
+
+    opf = _opf(epub_out)
+    assert "<dc:source/>" not in opf
+    assert "<dc:source>Test Book</dc:source>" in opf
+
+
+def test_cmd_merge_cover_media_type_follows_content_not_extension(tmp_path):
+    """A JPEG saved as cover.png is declared image/jpeg."""
+    from PIL import Image
+
+    book_dir = _minimal_book(tmp_path)
+    Image.new("RGB", (4, 6), "white").save(book_dir / "cover.png", format="JPEG")
+
+    epub_out, _ = cli.cmd_merge(
+        input_dir=book_dir, epub_only=True, show_progress=False,
+    )
+
+    opf = _opf(epub_out)
+    assert 'href="cover.jpg" id="cover-img" media-type="image/jpeg"' in opf
+    assert "cover.png" not in opf
+
+
+def test_cmd_merge_puts_the_cover_page_in_the_spine(tmp_path):
+    """cover.xhtml appears in the spine."""
+    from PIL import Image
+
+    book_dir = _minimal_book(tmp_path)
+    Image.new("RGB", (4, 6), "white").save(book_dir / "cover.webp", format="WEBP")
+
+    epub_out, _ = cli.cmd_merge(
+        input_dir=book_dir, epub_only=True, show_progress=False,
+    )
+
+    opf = _opf(epub_out)
+    cover_id = re.search(r'href="cover\.xhtml" id="([^"]+)"', opf).group(1)
+    spine = opf.split("<spine", 1)[1]
+    assert f'<itemref idref="{cover_id}"/>' in spine
+    assert 'media-type="image/webp"' in opf
+    assert 'epub:type="cover"' in _nav(epub_out)
+
+
+def test_cmd_merge_emits_landmarks_and_no_invented_page_list(tmp_path):
+    """nav.xhtml carries landmarks and no page-list."""
+    book_dir = _minimal_book(tmp_path)
+
+    epub_out, _ = cli.cmd_merge(
+        input_dir=book_dir, epub_only=True, show_progress=False,
+    )
+
+    nav = _nav(epub_out)
+    assert 'epub:type="page-list"' not in nav
+    assert 'epub:type="landmarks"' in nav
+    assert 'epub:type="bodymatter"' in nav
+    assert "<guide" not in _opf(epub_out)
+
+
+def test_infer_section_type_reads_the_title_not_the_running_index():
+    """_infer_section_type reads the title, not ``number``."""
+    assert cli._infer_section_type({"number": 1, "title": "Epigraph"}) == "frontmatter"
+    assert cli._infer_section_type({"number": 9, "title": "Index"}) == "backmatter"
+    assert cli._infer_section_type({"number": 2, "title": "Chapter One"}) == "bodymatter"
+
+
+def test_infer_types_ignore_a_subtitle():
+    meta = {"number": 1, "title": "Introduction: Hic sunt dracones"}
+    assert cli._infer_section_type(meta) == "frontmatter"
+    assert cli._infer_epub_type(meta) == "introduction"
+
+
+def test_cmd_merge_sections_carry_partition_and_aria_role(tmp_path):
+    import zipfile
+
+    book_dir = _minimal_book(tmp_path)
+    epub_out, _ = cli.cmd_merge(
+        input_dir=book_dir, epub_only=True, show_progress=False,
+    )
+
+    with zipfile.ZipFile(epub_out) as z:
+        chapter = z.read("EPUB/ch_001.xhtml").decode("utf-8")
+
+    assert 'epub:type="bodymatter chapter" role="doc-chapter"' in chapter
