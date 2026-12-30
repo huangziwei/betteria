@@ -8,6 +8,8 @@ import threading
 from pathlib import Path
 from subprocess import CompletedProcess
 
+import zipfile
+
 import pytest
 
 from betteria import cli
@@ -1026,6 +1028,26 @@ def test_cmd_merge_untitled_chapter_uses_first_words_in_toc(tmp_path):
                 assert "\u2026" not in body_content
                 assert "The quick brown fox" in body_content
                 break
+
+
+def test_cmd_merge_toc_titles_drop_inline_markdown(tmp_path):
+    """TOC and page titles are plain text while headings keep emphasis."""
+    book_dir = tmp_path / "book"
+    chapters_dir = book_dir / "chapters"
+    chapters_dir.mkdir(parents=True)
+    (chapters_dir / "01-a.md").write_text(
+        "## Love & Time in *Before Sunset*\n\nBody text.", encoding="utf-8"
+    )
+
+    epub_out, _ = cli.cmd_merge(input_dir=book_dir, epub_only=True, show_progress=False)
+
+    with zipfile.ZipFile(epub_out) as z:
+        nav = z.read("EPUB/nav.xhtml").decode("utf-8")
+        chapter = z.read("EPUB/ch_001.xhtml").decode("utf-8")
+
+    assert "Love &amp; Time in Before Sunset</a>" in nav
+    assert "<title>Love &amp; Time in Before Sunset</title>" in chapter
+    assert "<em>Before Sunset</em></h2>" in chapter
 
 
 def test_cmd_merge_skips_epub_without_chapters(monkeypatch, tmp_path):

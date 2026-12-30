@@ -2195,7 +2195,8 @@ def cmd_merge(
                 """Return (EpubHtml, section_type) for one chapter."""
                 heading_match = re.match(r"\s*#{1,6}\s+(.*)", text)
                 if heading_match:
-                    ch_title = heading_match.group(1).strip()
+                    heading_html = _text_to_html(f"# {heading_match.group(1)}")
+                    ch_title = html_mod.unescape(re.sub(r"<[^>]+>", "", heading_html)).strip()
                 else:
                     ch_title = (
                         ch_meta.get("title") or ""
